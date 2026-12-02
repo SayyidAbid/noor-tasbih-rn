@@ -459,7 +459,7 @@ class SyncRxCallbacks : public BLECharacteristicCallbacks {
 // ----------------------------------------------------------------------------
 void initDualBleServices() {
   BLEDevice::init(BLE_DEVICE_NAME);
-  BLEDevice::setMTU(185);
+  BLEDevice::setMTU(512);
 
   // Mandatory native ESP32 Core 3.3.x bonding security (NO setEncryptionLevel)
   BLESecurity* security = new BLESecurity();

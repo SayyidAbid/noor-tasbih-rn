@@ -185,10 +185,13 @@ describe('Stage 4 — XIAO ESP32C3 & ESP32S3 Firmware Spec Audit', () => {
       expect(code).not.toContain('BLEDevice::setEncryptionLevel');
     }
 
-    // Ring-specific GATT UUIDs, pinout, dual OLED switch, and 60s sleep
+    // Ring-specific GATT UUIDs, MTU 512, Core 3.3.x String getValue(), dual OLED switch, and 60s sleep
     expect(ringCode).toContain(NOOR_RING_SYNC_SERVICE_UUID);
     expect(ringCode).toContain(NOOR_RING_SYNC_RX_UUID);
     expect(ringCode).toContain(NOOR_RING_SYNC_TX_UUID);
+    expect(ringCode).toContain('BLEDevice::setMTU(512)');
+    expect(ringCode).toContain('String value = pCharacteristic->getValue()');
+    expect(ringCode).not.toContain('std::string');
     expect(ringCode).toContain('BENCH_OLED_091');
     expect(ringCode).toContain('U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C');
     expect(ringCode).toContain('U8G2_SSD1306_72X40_ER_F_HW_I2C');

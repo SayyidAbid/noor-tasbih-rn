@@ -290,10 +290,20 @@ class RingBleSyncService {
 
           try {
             const connected = await device.connect();
+            let isAndroid = false;
             try {
-              await connected.requestMTU(185);
+              // eslint-disable-next-line @typescript-eslint/no-var-requires
+              const { Platform } = require('react-native') as typeof import('react-native');
+              isAndroid = Platform.OS === 'android';
             } catch {
-              // MTU negotiation optional on iOS
+              isAndroid = false;
+            }
+            if (isAndroid) {
+              try {
+                await connected.requestMTU(512);
+              } catch {
+                // Fallback gracefully if peripheral negotiates a smaller MTU
+              }
             }
             await connected.discoverAllServicesAndCharacteristics();
             this.attachConnectedDevice(connected);
