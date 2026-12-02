@@ -21,13 +21,14 @@ import {
   NOOR_RING_SYNC_SERVICE_UUID,
   NOOR_RING_SYNC_TX_UUID,
   RING_OPCODE,
+  ringBleSync,
 } from '../services/ringBleSync';
 import {
   buildRingSyncQueuePayload,
   selectActiveQueue,
 } from '../store/queueSelector';
 
-describe('Stage 4 — Global BLE HID Key Listener', () => {
+describe('Stage 4 — Global BLE HID Key Listener (Bio-Sensor / Fallback)', () => {
   beforeEach(() => {
     clearRecentHidKeyEvents();
   });
@@ -56,9 +57,9 @@ describe('Stage 4 — Global BLE HID Key Listener', () => {
       received.push(`${evt.action}:${evt.hidUsageHex}`);
     });
 
-    simulateHidKeyPress(ANDROID_KEYCODE_SPACE, 'Noor Ring');
-    simulateHidKeyPress(ANDROID_KEYCODE_DPAD_RIGHT, 'Noor Ring');
-    simulateHidKeyPress(ANDROID_KEYCODE_R, 'Noor Ring');
+    simulateHidKeyPress(ANDROID_KEYCODE_SPACE, 'Noor Bio');
+    simulateHidKeyPress(ANDROID_KEYCODE_DPAD_RIGHT, 'Noor Bio');
+    simulateHidKeyPress(ANDROID_KEYCODE_R, 'Noor Bio');
     unsubscribe();
 
     expect(received).toEqual([
@@ -70,7 +71,11 @@ describe('Stage 4 — Global BLE HID Key Listener', () => {
   });
 });
 
-describe('Stage 4 — Two-Way BLE GATT Queue Sync Binary Framing', () => {
+describe('Stage 4 — Pure Custom BLE GATT Sync & Live Ring Button Framing', () => {
+  beforeEach(() => {
+    ringBleSync.clearRecentLiveButtonEvents();
+  });
+
   it('encodes QUEUE_BEGIN, compact QUEUE_ITEM frames (<=32B), and QUEUE_COMMIT', () => {
     const counters = createDefaultDhikrCounters('2026-05-15T00:00:00.000Z');
     counters[1].currentCount = 27;
@@ -114,13 +119,13 @@ describe('Stage 4 — Two-Way BLE GATT Queue Sync Binary Framing', () => {
     ]);
   });
 
-  it('decodes Ring -> App SYNC_TX notifications (offline deltas, done, commit ack)', () => {
+  it('decodes Ring -> App SYNC_TX notifications (offline deltas, ACKs, and live D9/D8 clicks)', () => {
     const deltaFrame = new Uint8Array(7);
-    const view = new DataView(deltaFrame.buffer);
+    const deltaView = new DataView(deltaFrame.buffer);
     deltaFrame[0] = RING_OPCODE.OFFLINE_DELTA_ITEM;
-    deltaFrame[1] = 2; // index 2
-    deltaFrame[2] = 3; // activeIndex 3
-    view.setUint32(3, 145, true);
+    deltaFrame[1] = 2;
+    deltaFrame[2] = 3;
+    deltaView.setUint32(3, 145, true);
 
     expect(decodeRingNotifyFrame(deltaFrame)).toEqual({
       type: 'offline_delta',
@@ -148,10 +153,66 @@ describe('Stage 4 — Two-Way BLE GATT Queue Sync Binary Framing', () => {
       activeIndex: 1,
       totalCounters: 8,
     });
+
+    // Live D9 short click (+1, 0x20)
+    const incFrame = new Uint8Array(6);
+    incFrame[0] = RING_OPCODE.LIVE_BTN_INCREMENT;
+    incFrame[1] = 1;
+    new DataView(incFrame.buffer).setUint32(2, 34, true);
+    expect(decodeRingNotifyFrame(incFrame)).toEqual({
+      type: 'live_button',
+      action: 'increment',
+      opcodeHex: '0x20',
+      ringIndex: 1,
+      ringCount: 34,
+    });
+
+    // Live D8 press (Next, 0x21)
+    const nextFrame = new Uint8Array(6);
+    nextFrame[0] = RING_OPCODE.LIVE_BTN_NEXT;
+    nextFrame[1] = 2;
+    new DataView(nextFrame.buffer).setUint32(2, 0, true);
+    expect(decodeRingNotifyFrame(nextFrame)).toEqual({
+      type: 'live_button',
+      action: 'next_dhikr',
+      opcodeHex: '0x21',
+      ringIndex: 2,
+      ringCount: 0,
+    });
+
+    // Live D9 long hold (Reset, 0x22)
+    expect(
+      decodeRingNotifyFrame(new Uint8Array([RING_OPCODE.LIVE_BTN_RESET, 2]))
+    ).toEqual({
+      type: 'live_button',
+      action: 'reset',
+      opcodeHex: '0x22',
+      ringIndex: 2,
+      ringCount: 0,
+    });
+  });
+
+  it('delivers simulated live GATT button clicks to subscribers and records recent events', () => {
+    const actions: string[] = [];
+    const unsub = ringBleSync.subscribeLiveButtonEvents((evt) => {
+      actions.push(`${evt.action}:${evt.opcodeHex}`);
+    });
+
+    ringBleSync.simulateLiveButtonClick('increment');
+    ringBleSync.simulateLiveButtonClick('next_dhikr');
+    ringBleSync.simulateLiveButtonClick('reset');
+    unsub();
+
+    expect(actions).toEqual([
+      'increment:0x20',
+      'next_dhikr:0x21',
+      'reset:0x22',
+    ]);
+    expect(ringBleSync.getRecentLiveButtonEvents()).toHaveLength(3);
   });
 });
 
-describe('Stage 4 — XIAO ESP32C3 & ESP32S3 Firmware Spec Audit', () => {
+describe('Stage 4 — XIAO ESP32C3 (Pure GATT) & ESP32S3 Firmware Spec Audit', () => {
   const repoRoot = path.resolve(__dirname, '..', '..', '..');
   const ringInoPath = path.join(
     repoRoot,
@@ -166,38 +227,49 @@ describe('Stage 4 — XIAO ESP32C3 & ESP32S3 Firmware Spec Audit', () => {
     'noor_tasbih_esp32s3_bio.ino'
   );
 
-  it('uses ONLY ESP32 Core 3.3.x native BLE headers & security (no forbidden libraries or removed APIs)', () => {
+  it('verifies XIAO ESP32C3 ring uses Pure Custom BLE GATT (no HID keyboard), MTU 512, Core 3.3.x String, and 115200 Serial logs', () => {
     const ringCode = fs.readFileSync(ringInoPath, 'utf8');
-    const bioCode = fs.readFileSync(bioInoPath, 'utf8');
 
-    for (const code of [ringCode, bioCode]) {
-      expect(code).toContain('#include <BLEDevice.h>');
-      expect(code).toContain('#include <BLEServer.h>');
-      expect(code).toContain('#include <BLEHIDDevice.h>');
-      expect(code).toContain('#include <BLESecurity.h>');
-      expect(code).toContain('ESP_LE_AUTH_BOND');
-      expect(code).toContain('ESP_IO_CAP_NONE');
-      expect(code).toContain('ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK');
+    // Native Core 3.3.x Pure GATT only — NO BLE HID Keyboard, NO forbidden libraries
+    expect(ringCode).toContain('#include <BLEDevice.h>');
+    expect(ringCode).toContain('#include <BLEServer.h>');
+    expect(ringCode).toContain('#include <BLEUtils.h>');
+    expect(ringCode).toContain('#include <BLE2902.h>');
+    expect(ringCode).not.toContain('BLEHIDDevice.h');
+    expect(ringCode).not.toContain('ESP32-BLE-Keyboard');
+    expect(ringCode).not.toContain('NimBLE');
+    expect(ringCode).not.toContain('BLEDevice::setEncryptionLevel');
 
-      // Strictly forbidden libraries / removed APIs
-      expect(code).not.toContain('ESP32-BLE-Keyboard');
-      expect(code).not.toContain('NimBLE');
-      expect(code).not.toContain('BLEDevice::setEncryptionLevel');
-    }
-
-    // Ring-specific GATT UUIDs, MTU 512, Core 3.3.x String getValue(), dual OLED switch, and 60s sleep
+    // Custom GATT UUIDs, MTU 512, Core 3.3.x String getValue(), live button opcodes, and 115200 Serial logs
     expect(ringCode).toContain(NOOR_RING_SYNC_SERVICE_UUID);
     expect(ringCode).toContain(NOOR_RING_SYNC_RX_UUID);
     expect(ringCode).toContain(NOOR_RING_SYNC_TX_UUID);
     expect(ringCode).toContain('BLEDevice::setMTU(512)');
     expect(ringCode).toContain('String value = pCharacteristic->getValue()');
     expect(ringCode).not.toContain('std::string');
+    expect(ringCode).toContain('Serial.begin(115200)');
+    expect(ringCode).toContain('OP_LIVE_BTN_INCREMENT = 0x20');
+    expect(ringCode).toContain('OP_LIVE_BTN_NEXT      = 0x21');
+    expect(ringCode).toContain('OP_LIVE_BTN_RESET     = 0x22');
     expect(ringCode).toContain('BENCH_OLED_091');
     expect(ringCode).toContain('U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C');
     expect(ringCode).toContain('U8G2_SSD1306_72X40_ER_F_HW_I2C');
     expect(ringCode).toContain('60000UL');
+  });
 
-    // Bio-sensor specific 1000Hz GPIO 2 & 128-byte DTW
+  it('verifies XIAO ESP32S3 bio-sensor uses native Core 3.3.x BLE HID, 1000Hz GPIO 2 ADC, and 128-byte DTW', () => {
+    const bioCode = fs.readFileSync(bioInoPath, 'utf8');
+
+    expect(bioCode).toContain('#include <BLEDevice.h>');
+    expect(bioCode).toContain('#include <BLEServer.h>');
+    expect(bioCode).toContain('#include <BLEHIDDevice.h>');
+    expect(bioCode).toContain('#include <BLESecurity.h>');
+    expect(bioCode).toContain('ESP_LE_AUTH_BOND');
+    expect(bioCode).toContain('ESP_IO_CAP_NONE');
+    expect(bioCode).toContain('ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK');
+    expect(bioCode).not.toContain('ESP32-BLE-Keyboard');
+    expect(bioCode).not.toContain('NimBLE');
+    expect(bioCode).not.toContain('BLEDevice::setEncryptionLevel');
     expect(bioCode).toContain('PIN_BIO_ADC        = 2');
     expect(bioCode).toContain('SAMPLE_RATE_HZ    = 1000');
     expect(bioCode).toContain('DTW_TEMPLATE_BYTES  = 128');

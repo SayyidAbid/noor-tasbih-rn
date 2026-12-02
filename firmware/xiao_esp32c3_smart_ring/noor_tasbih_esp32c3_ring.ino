@@ -2,19 +2,30 @@
  * ============================================================================
  * Noor Tasbih — Seeed Studio XIAO ESP32C3 Smart Display Ring Firmware
  * ============================================================================
- * Mandatory BLE Stack: ESP32 Arduino Core 3.3.x Native BLE ONLY
- *   - Headers: <BLEDevice.h>, <BLEServer.h>, <BLEHIDDevice.h>, <BLESecurity.h>
- *   - Dual BLE Services on one server:
- *       1) Standard BLE HID Keyboard ("Noor Ring")
- *       2) Noor Ring Sync GATT Service (SYNC_RX Write + SYNC_TX Notify)
+ * Architecture: Pure Custom BLE GATT ("Noor Ring") — Zero BLE HID Keyboard
+ *   - 100% sandboxed to the Noor Tasbih app (never types spaces/r into other apps
+ *     and never hides the Android soft keyboard).
+ *   - Mandatory BLE Stack: ESP32 Arduino Core 3.3.x Native BLE ONLY
+ *       Headers: <BLEDevice.h>, <BLEServer.h>, <BLEUtils.h>, <BLE2902.h>
+ *   - Custom Noor Ring Sync GATT Service:
+ *       Service : 6e6f6f72-5269-6e67-5379-6e6300000001
+ *       SYNC_RX : 6e6f6f72-5269-6e67-5379-6e6300000002 (Write / Write NR: App -> Ring)
+ *       SYNC_TX : 6e6f6f72-5269-6e67-5379-6e6300000003 (Notify: Ring -> App)
+ *   - MTU: 512 bytes (BLEDevice::setMTU(512))
+ *   - Live Button Events over SYNC_TX when connected:
+ *       0x20 = +1 Increment (D9 short click)
+ *       0x21 = Next Counter (D8 press)
+ *       0x22 = Reset Counter (D9 long hold >= 600ms)
+ *   - Offline counts buffered in LittleFS Flash when disconnected and flushed on reconnect.
+ *   - Verbose Serial logging at 115200 baud for bench verification without an OLED.
  *
  * Exact Pinout (Seeed Studio XIAO ESP32C3):
  *   - D2 / GPIO 4 : Coin vibration motor (1k ohm base resistor + 2N2222 NPN + 1N4007 flyback diode)
  *   - D3 / GPIO 5 : OLED SDA
  *   - D4 / GPIO 6 : OLED SCL
- *   - D8 / GPIO 8 : Side Button (INPUT_PULLUP) -> Next active counter + HID_KEY_RIGHT_ARROW (0x4F)
- *   - D9 / GPIO 9 : Main Thumb Button (INPUT_PULLUP) -> Short click +1 + HID_KEY_SPACE (0x2C);
- *                   Long hold >= 600ms resets active counter + HID_KEY_R (0x15)
+ *   - D8 / GPIO 8 : Side Button (INPUT_PULLUP) -> Next active counter + live GATT 0x21
+ *   - D9 / GPIO 9 : Main Thumb Button (INPUT_PULLUP) -> Short click +1 (0x20);
+ *                   Long hold >= 600ms resets active counter (0x22)
  *                   NOTE: GPIO 9 is the ESP32C3 BOOT pin — do NOT hold while plugging in USB-C.
  *
  * Flashing Settings (Arduino IDE & ArduinoDroid):
@@ -32,8 +43,7 @@
 #include <Preferences.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
-#include <BLEHIDDevice.h>
-#include <BLESecurity.h>
+#include <BLEUtils.h>
 #include <BLE2902.h>
 
 // ----------------------------------------------------------------------------
@@ -58,58 +68,31 @@ static constexpr uint8_t PIN_OLED_SCL = 6;  // D4 / GPIO 6
 static constexpr uint8_t PIN_BTN_SIDE = 8;  // D8 / GPIO 8
 static constexpr uint8_t PIN_BTN_MAIN = 9;  // D9 / GPIO 9 (BOOT pin)
 
-static constexpr uint32_t DEBOUNCE_MS       = 35;
-static constexpr uint32_t LONG_HOLD_MS      = 600;
-static constexpr uint32_t OLED_SLEEP_MS     = 60000UL; // 60s auto-sleep for 50mAh LiPo
+static constexpr uint32_t DEBOUNCE_MS   = 35;
+static constexpr uint32_t LONG_HOLD_MS  = 600;
+static constexpr uint32_t OLED_SLEEP_MS = 60000UL; // 60s auto-sleep for 50mAh LiPo
 
 // ----------------------------------------------------------------------------
-// BLE HID Keyboard Constants & Noor Ring Sync GATT UUIDs
+// Pure Custom BLE GATT Constants (Matches mobile/src/services/ringBleSync.ts)
 // ----------------------------------------------------------------------------
-static const char* BLE_DEVICE_NAME          = "Noor Ring"; // <= 15 chars
-static const char* SYNC_SERVICE_UUID        = "6e6f6f72-5269-6e67-5379-6e6300000001";
-static const char* SYNC_RX_CHAR_UUID        = "6e6f6f72-5269-6e67-5379-6e6300000002";
-static const char* SYNC_TX_CHAR_UUID        = "6e6f6f72-5269-6e67-5379-6e6300000003";
+static const char* BLE_DEVICE_NAME   = "Noor Ring";
+static const char* SYNC_SERVICE_UUID = "6e6f6f72-5269-6e67-5379-6e6300000001";
+static const char* SYNC_RX_CHAR_UUID = "6e6f6f72-5269-6e67-5379-6e6300000002";
+static const char* SYNC_TX_CHAR_UUID = "6e6f6f72-5269-6e67-5379-6e6300000003";
 
-static constexpr uint8_t HID_KEY_SPACE       = 0x2C;
-static constexpr uint8_t HID_KEY_RIGHT_ARROW = 0x4F;
-static constexpr uint8_t HID_KEY_R           = 0x15;
+// App -> Ring opcodes (SYNC_RX)
+static constexpr uint8_t OP_QUEUE_BEGIN        = 0x01;
+static constexpr uint8_t OP_QUEUE_ITEM         = 0x02;
+static constexpr uint8_t OP_QUEUE_COMMIT       = 0x03;
+static constexpr uint8_t OP_REQUEST_OFFLINE    = 0x04;
 
-// Sync protocol opcodes (matches mobile/src/services/ringBleSync.ts)
-static constexpr uint8_t OP_QUEUE_BEGIN          = 0x01;
-static constexpr uint8_t OP_QUEUE_ITEM           = 0x02;
-static constexpr uint8_t OP_QUEUE_COMMIT         = 0x03;
-static constexpr uint8_t OP_REQUEST_OFFLINE      = 0x04;
-static constexpr uint8_t OP_OFFLINE_DELTA_ITEM   = 0x10;
-static constexpr uint8_t OP_OFFLINE_SYNC_DONE    = 0x11;
-static constexpr uint8_t OP_QUEUE_COMMIT_ACK     = 0x12;
-
-// Standard USB HID Boot Keyboard Report Descriptor (Report ID 1)
-static const uint8_t HID_KEYBOARD_REPORT_MAP[] = {
-  0x05, 0x01,       // Usage Page (Generic Desktop)
-  0x09, 0x06,       // Usage (Keyboard)
-  0xA1, 0x01,       // Collection (Application)
-  0x85, 0x01,       //   Report ID (1)
-  0x05, 0x07,       //   Usage Page (Key Codes)
-  0x19, 0xE0,       //   Usage Minimum (224)
-  0x29, 0xE7,       //   Usage Maximum (231)
-  0x15, 0x00,       //   Logical Minimum (0)
-  0x25, 0x01,       //   Logical Maximum (1)
-  0x75, 0x01,       //   Report Size (1)
-  0x95, 0x08,       //   Report Count (8)
-  0x81, 0x02,       //   Input (Data, Variable, Absolute) - Modifier byte
-  0x95, 0x01,       //   Report Count (1)
-  0x75, 0x08,       //   Report Size (8)
-  0x81, 0x01,       //   Input (Constant) - Reserved byte
-  0x95, 0x06,       //   Report Count (6)
-  0x75, 0x08,       //   Report Size (8)
-  0x15, 0x00,       //   Logical Minimum (0)
-  0x25, 0x65,       //   Logical Maximum (101)
-  0x05, 0x07,       //   Usage Page (Key Codes)
-  0x19, 0x00,       //   Usage Minimum (0)
-  0x29, 0x65,       //   Usage Maximum (101)
-  0x81, 0x00,       //   Input (Data, Array) - Key array (6 keys)
-  0xC0              // End Collection
-};
+// Ring -> App opcodes (SYNC_TX Notify)
+static constexpr uint8_t OP_OFFLINE_DELTA_ITEM = 0x10;
+static constexpr uint8_t OP_OFFLINE_SYNC_DONE  = 0x11;
+static constexpr uint8_t OP_QUEUE_COMMIT_ACK   = 0x12;
+static constexpr uint8_t OP_LIVE_BTN_INCREMENT = 0x20;
+static constexpr uint8_t OP_LIVE_BTN_NEXT      = 0x21;
+static constexpr uint8_t OP_LIVE_BTN_RESET     = 0x22;
 
 // ----------------------------------------------------------------------------
 // On-Ring Active Queue Storage (up to 100 compact records persisted in Flash)
@@ -141,14 +124,13 @@ static Preferences prefs;
 
 // BLE Global Handles
 static BLEServer* bleServer = nullptr;
-static BLEHIDDevice* hidDevice = nullptr;
-static BLECharacteristic* hidInputReport = nullptr;
 static BLECharacteristic* syncRxChar = nullptr;
 static BLECharacteristic* syncTxChar = nullptr;
 static volatile bool bleConnected = false;
 static volatile bool oledDirty = true;
 static volatile bool flashSavePending = false;
 static volatile bool sendOfflineDeltasPending = false;
+static volatile bool logReceivedQueuePending = false;
 
 // OLED & Button State
 static uint32_t lastActivityMs = 0;
@@ -160,6 +142,26 @@ static bool mainLongHoldTriggered = false;
 
 static bool sidePrevPressed = false;
 static uint32_t sideLastChangeMs = 0;
+
+// ----------------------------------------------------------------------------
+// Serial Logging Helpers (115200 baud — verify queue & taps without OLED)
+// ----------------------------------------------------------------------------
+void logQueueTableToSerial(const char* header) {
+  Serial.println("============================================================");
+  Serial.printf("[Noor Ring] %s (total=%u, activeIndex=%u)\n",
+                header, ringQueue.count, ringQueue.activeIndex);
+  for (uint8_t i = 0; i < ringQueue.count; i++) {
+    const RingCounterRecord& rec = ringQueue.items[i];
+    Serial.printf("  %s [%02u] %-24s | count=%lu | limit=%u | offlineDelta=%lu\n",
+                  (i == ringQueue.activeIndex) ? ">>" : "  ",
+                  i,
+                  rec.title,
+                  (unsigned long)rec.currentCount,
+                  (unsigned int)rec.lapLimit,
+                  (unsigned long)rec.offlineDelta);
+  }
+  Serial.println("============================================================");
+}
 
 // ----------------------------------------------------------------------------
 // Haptic Motor Helpers (D2 / GPIO 4)
@@ -270,7 +272,6 @@ void renderOled() {
   u8g2.clearBuffer();
 
 #ifdef BENCH_OLED_091
-  // 128x32 Bench OLED layout
   u8g2.setFont(u8g2_font_6x10_tf);
   char header[32];
   snprintf(header, sizeof(header), "%s", rec.title);
@@ -287,7 +288,6 @@ void renderOled() {
            (unsigned long)rounds, (unsigned long)inLap, (unsigned int)safeLimit);
   u8g2.drawStr(64, 29, metaBuf);
 #else
-  // 72x40 Ring OLED layout
   u8g2.setFont(u8g2_font_5x8_tf);
   char shortTitle[15];
   strncpy(shortTitle, rec.title, 14);
@@ -312,30 +312,37 @@ void renderOled() {
 }
 
 // ----------------------------------------------------------------------------
-// Native BLE HID Key Press Sender
+// Pure Custom BLE GATT Notifications (Ring -> App over SYNC_TX)
 // ----------------------------------------------------------------------------
-void sendHidKeyStroke(uint8_t keyCode) {
-  if (!bleConnected || !hidInputReport) {
+void sendLiveButtonEvent(uint8_t opcode, uint8_t index, uint32_t currentCount) {
+  if (!bleConnected || !syncTxChar) {
     return;
   }
-  uint8_t pressReport[8]   = {0x00, 0x00, keyCode, 0x00, 0x00, 0x00, 0x00, 0x00};
-  uint8_t releaseReport[8] = {0x00, 0x00, 0x00,    0x00, 0x00, 0x00, 0x00, 0x00};
 
-  hidInputReport->setValue(pressReport, sizeof(pressReport));
-  hidInputReport->notify();
-  delay(12);
-  hidInputReport->setValue(releaseReport, sizeof(releaseReport));
-  hidInputReport->notify();
+  if (opcode == OP_LIVE_BTN_RESET) {
+    uint8_t frame[2] = {OP_LIVE_BTN_RESET, index};
+    syncTxChar->setValue(frame, sizeof(frame));
+    syncTxChar->notify();
+    return;
+  }
+
+  uint8_t frame[6];
+  frame[0] = opcode;
+  frame[1] = index;
+  frame[2] = (uint8_t)(currentCount & 0xFF);
+  frame[3] = (uint8_t)((currentCount >> 8) & 0xFF);
+  frame[4] = (uint8_t)((currentCount >> 16) & 0xFF);
+  frame[5] = (uint8_t)((currentCount >> 24) & 0xFF);
+  syncTxChar->setValue(frame, sizeof(frame));
+  syncTxChar->notify();
 }
 
-// ----------------------------------------------------------------------------
-// Two-Way BLE GATT Queue Sync Notifications (Ring -> App)
-// ----------------------------------------------------------------------------
 void flushOfflineDeltasToApp() {
   if (!bleConnected || !syncTxChar) {
     return;
   }
 
+  uint8_t sentCount = 0;
   for (uint8_t i = 0; i < ringQueue.count; i++) {
     uint32_t delta = ringQueue.items[i].offlineDelta;
     if (delta > 0) {
@@ -350,7 +357,11 @@ void flushOfflineDeltasToApp() {
       syncTxChar->setValue(frame, sizeof(frame));
       syncTxChar->notify();
       delay(15);
+
+      Serial.printf("[Noor Ring] Flushed offline delta: [%02u] %s (+%lu)\n",
+                    i, ringQueue.items[i].title, (unsigned long)delta);
       ringQueue.items[i].offlineDelta = 0;
+      sentCount += 1;
     }
   }
 
@@ -361,6 +372,9 @@ void flushOfflineDeltasToApp() {
   };
   syncTxChar->setValue(doneFrame, sizeof(doneFrame));
   syncTxChar->notify();
+
+  Serial.printf("[Noor Ring] Offline sync done (%u delta entries flushed, activeIndex=%u)\n",
+                sentCount, ringQueue.activeIndex);
   flashSavePending = true;
 }
 
@@ -378,23 +392,26 @@ void sendQueueCommitAck() {
 }
 
 // ----------------------------------------------------------------------------
-// BLE Server & GATT Sync Callbacks
+// BLE Server & Custom GATT Sync Callbacks
 // ----------------------------------------------------------------------------
 class NoorServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* pServer) override {
     bleConnected = true;
     wakeOled();
+    Serial.println("[Noor Ring] BLE GATT client connected (Noor Tasbih app)");
   }
 
   void onDisconnect(BLEServer* pServer) override {
     bleConnected = false;
     oledDirty = true;
+    Serial.println("[Noor Ring] BLE GATT client disconnected — restarting advertising");
     BLEDevice::startAdvertising();
   }
 };
 
 class SyncRxCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* pCharacteristic) override {
+    // ESP32 Arduino Core 3.3.x returns Arduino String
     String value = pCharacteristic->getValue();
     size_t len = value.length();
     if (len == 0) return;
@@ -412,6 +429,8 @@ class SyncRxCallbacks : public BLECharacteristicCallbacks {
       stagingQueue.count = total;
       stagingQueue.activeIndex = activeIdx < total ? activeIdx : 0;
       stagingInProgress = true;
+      Serial.printf("[Noor Ring] Receiving counter queue: total=%u, activeIndex=%u\n",
+                    total, stagingQueue.activeIndex);
       return;
     }
 
@@ -442,6 +461,7 @@ class SyncRxCallbacks : public BLECharacteristicCallbacks {
       memcpy(&ringQueue, &stagingQueue, sizeof(ringQueue));
       stagingInProgress = false;
       flashSavePending = true;
+      logReceivedQueuePending = true;
       wakeOled();
       sendQueueCommitAck();
       return;
@@ -455,36 +475,16 @@ class SyncRxCallbacks : public BLECharacteristicCallbacks {
 };
 
 // ----------------------------------------------------------------------------
-// Native ESP32 Core 3.3.x Dual-Service BLE Initialization
+// Pure Custom BLE GATT Initialization (ESP32 Core 3.3.x Native Only)
 // ----------------------------------------------------------------------------
-void initDualBleServices() {
+void initPureGattService() {
   BLEDevice::init(BLE_DEVICE_NAME);
   BLEDevice::setMTU(512);
-
-  // Mandatory native ESP32 Core 3.3.x bonding security (NO setEncryptionLevel)
-  BLESecurity* security = new BLESecurity();
-  security->setAuthenticationMode(ESP_LE_AUTH_BOND);
-  security->setCapability(ESP_IO_CAP_NONE);
-  security->setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
-  security->setRespEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
 
   bleServer = BLEDevice::createServer();
   bleServer->setCallbacks(new NoorServerCallbacks());
 
-  // Service 1: Standard BLE HID Keyboard
-  hidDevice = new BLEHIDDevice(bleServer);
-  hidInputReport = hidDevice->inputReport(1);
-  hidDevice->manufacturer()->setValue("Noor Tasbih");
-  hidDevice->pnp(0x02, 0x05AC, 0x820A, 0x0100);
-  hidDevice->hidInfo(0x00, 0x01);
-  hidDevice->reportMap(
-    const_cast<uint8_t*>(HID_KEYBOARD_REPORT_MAP),
-    sizeof(HID_KEYBOARD_REPORT_MAP)
-  );
-  hidDevice->startServices();
-  hidDevice->setBatteryLevel(100);
-
-  // Service 2: Custom Noor Ring Sync GATT Service
+  // Advertise ONLY the custom Noor Ring Sync GATT Service (no HID keyboard!)
   BLEService* syncService = bleServer->createService(SYNC_SERVICE_UUID);
 
   syncRxChar = syncService->createCharacteristic(
@@ -502,23 +502,24 @@ void initDualBleServices() {
   syncService->start();
 
   BLEAdvertising* advertising = BLEDevice::getAdvertising();
-  advertising->setAppearance(HID_KEYBOARD);
-  advertising->addServiceUUID(hidDevice->hidService()->getUUID());
   advertising->addServiceUUID(SYNC_SERVICE_UUID);
   advertising->setScanResponse(true);
-  advertising->start();
+  advertising->setMinPreferred(0x06); // Helps fast BLE connection intervals
+  advertising->setMaxPreferred(0x12);
+  BLEDevice::startAdvertising();
+
+  Serial.printf("[Noor Ring] Advertising Pure Custom GATT as \"%s\" (MTU=512)\n",
+                BLE_DEVICE_NAME);
+  Serial.printf("[Noor Ring] Service UUID: %s\n", SYNC_SERVICE_UUID);
 }
 
 // ----------------------------------------------------------------------------
-// Button Handlers
+// Button Handlers (Live GATT Notify when connected, Flash buffer when offline)
 // ----------------------------------------------------------------------------
 void handleMainShortClick() {
   wakeOled();
   RingCounterRecord& rec = ringQueue.items[ringQueue.activeIndex];
   rec.currentCount += 1;
-  if (!bleConnected) {
-    rec.offlineDelta += 1;
-  }
 
   uint16_t safeLimit = rec.lapLimit == 0 ? 33 : rec.lapLimit;
   if (rec.currentCount % safeLimit == 0) {
@@ -527,7 +528,19 @@ void handleMainShortClick() {
     vibratePulse(22);
   }
 
-  sendHidKeyStroke(HID_KEY_SPACE);
+  if (bleConnected) {
+    sendLiveButtonEvent(OP_LIVE_BTN_INCREMENT, ringQueue.activeIndex, rec.currentCount);
+    Serial.printf("[Noor Ring] D9 SHORT CLICK (+1 LIVE GATT) -> [%02u] %s | count=%lu / %u\n",
+                  ringQueue.activeIndex, rec.title,
+                  (unsigned long)rec.currentCount, (unsigned int)safeLimit);
+  } else {
+    rec.offlineDelta += 1;
+    Serial.printf("[Noor Ring] D9 SHORT CLICK (+1 OFFLINE FLASH) -> [%02u] %s | count=%lu / %u (offlineDelta=%lu)\n",
+                  ringQueue.activeIndex, rec.title,
+                  (unsigned long)rec.currentCount, (unsigned int)safeLimit,
+                  (unsigned long)rec.offlineDelta);
+  }
+
   flashSavePending = true;
   oledDirty = true;
 }
@@ -537,7 +550,16 @@ void handleMainLongReset() {
   RingCounterRecord& rec = ringQueue.items[ringQueue.activeIndex];
   rec.currentCount = 0;
   vibratePulse(80);
-  sendHidKeyStroke(HID_KEY_R);
+
+  if (bleConnected) {
+    sendLiveButtonEvent(OP_LIVE_BTN_RESET, ringQueue.activeIndex, 0);
+    Serial.printf("[Noor Ring] D9 LONG HOLD (RESET LIVE GATT) -> [%02u] %s | count=0\n",
+                  ringQueue.activeIndex, rec.title);
+  } else {
+    Serial.printf("[Noor Ring] D9 LONG HOLD (RESET OFFLINE) -> [%02u] %s | count=0\n",
+                  ringQueue.activeIndex, rec.title);
+  }
+
   flashSavePending = true;
   oledDirty = true;
 }
@@ -547,8 +569,20 @@ void handleSideNextCounter() {
   if (ringQueue.count > 0) {
     ringQueue.activeIndex = (ringQueue.activeIndex + 1) % ringQueue.count;
   }
+  const RingCounterRecord& rec = ringQueue.items[ringQueue.activeIndex];
   vibratePulse(16);
-  sendHidKeyStroke(HID_KEY_RIGHT_ARROW);
+
+  if (bleConnected) {
+    sendLiveButtonEvent(OP_LIVE_BTN_NEXT, ringQueue.activeIndex, rec.currentCount);
+    Serial.printf("[Noor Ring] D8 SIDE CLICK (NEXT LIVE GATT) -> [%02u] %s | count=%lu / %u\n",
+                  ringQueue.activeIndex, rec.title,
+                  (unsigned long)rec.currentCount, (unsigned int)rec.lapLimit);
+  } else {
+    Serial.printf("[Noor Ring] D8 SIDE CLICK (NEXT OFFLINE) -> [%02u] %s | count=%lu / %u\n",
+                  ringQueue.activeIndex, rec.title,
+                  (unsigned long)rec.currentCount, (unsigned int)rec.lapLimit);
+  }
+
   flashSavePending = true;
   oledDirty = true;
 }
@@ -588,6 +622,11 @@ void pollButtons() {
 // Arduino Setup & Loop
 // ----------------------------------------------------------------------------
 void setup() {
+  Serial.begin(115200);
+  delay(200);
+  Serial.println();
+  Serial.println("[Noor Ring] Booting XIAO ESP32C3 Smart Display Ring (Pure Custom BLE GATT)...");
+
   pinMode(PIN_MOTOR, OUTPUT);
   digitalWrite(PIN_MOTOR, LOW);
 
@@ -599,9 +638,11 @@ void setup() {
   u8g2.setContrast(180);
 
   littleFsReady = LittleFS.begin(true);
+  Serial.printf("[Noor Ring] LittleFS Flash: %s\n", littleFsReady ? "READY" : "FALLBACK_RAM");
   loadQueueFromFlash();
+  logQueueTableToSerial("Loaded Counter Queue from Flash");
 
-  initDualBleServices();
+  initPureGattService();
 
   lastActivityMs = millis();
   oledDirty = true;
@@ -610,6 +651,11 @@ void setup() {
 
 void loop() {
   pollButtons();
+
+  if (logReceivedQueuePending) {
+    logReceivedQueuePending = false;
+    logQueueTableToSerial("Synced New Counter Queue from Noor Tasbih App");
+  }
 
   if (sendOfflineDeltasPending) {
     sendOfflineDeltasPending = false;

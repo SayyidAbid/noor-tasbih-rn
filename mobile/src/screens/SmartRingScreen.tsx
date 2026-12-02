@@ -1,21 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
-  ANDROID_KEYCODE_DPAD_RIGHT,
-  ANDROID_KEYCODE_R,
-  ANDROID_KEYCODE_SPACE,
-  clearRecentHidKeyEvents,
-  getRecentHidKeyEvents,
-  HidKeyEventPayload,
-  simulateHidKeyPress,
-  subscribeToHidKeyEvents,
-} from '../services/hidKeyListener';
-import {
   NOOR_RING_BLE_NAME,
   NOOR_RING_SYNC_RX_UUID,
   NOOR_RING_SYNC_SERVICE_UUID,
   NOOR_RING_SYNC_TX_UUID,
   ringBleSync,
+  RingLiveButtonEvent,
   RingSyncStatusSnapshot,
 } from '../services/ringBleSync';
 import {
@@ -42,8 +33,8 @@ export function SmartRingScreen({
   const [bleStatus, setBleStatus] = useState<RingSyncStatusSnapshot>(() =>
     ringBleSync.getStatus()
   );
-  const [recentHidEvents, setRecentHidEvents] = useState<HidKeyEventPayload[]>(
-    () => getRecentHidKeyEvents()
+  const [recentEvents, setRecentEvents] = useState<RingLiveButtonEvent[]>(() =>
+    ringBleSync.getRecentLiveButtonEvents()
   );
 
   // All hardware drawers / testers / wiring diagrams / firmware viewers start COLLAPSED by default
@@ -63,12 +54,12 @@ export function SmartRingScreen({
 
   useEffect(() => {
     const unsubBle = ringBleSync.subscribeStatus((next) => setBleStatus(next));
-    const unsubHid = subscribeToHidKeyEvents(() => {
-      setRecentHidEvents(getRecentHidKeyEvents());
+    const unsubBtn = ringBleSync.subscribeLiveButtonEvents(() => {
+      setRecentEvents(ringBleSync.getRecentLiveButtonEvents());
     });
     return () => {
       unsubBle();
-      unsubHid();
+      unsubBtn();
     };
   }, []);
 
@@ -104,15 +95,10 @@ export function SmartRingScreen({
           {NOOR_RING_BLE_NAME}
         </Text>
         <Text style={[styles.cardDesc, { color: theme.textSecondary }]}>
-          Dual-mode Bluetooth HID keystrokes + automatic two-way active queue
-          sync ({queuePayload.items.length} active counters queued).
+          Pure custom Bluetooth GATT connection — clicks stay 100% inside Noor
+          Tasbih without interfering with your phone keyboard, with automatic
+          two-way queue sync ({queuePayload.items.length} active counters).
         </Text>
-
-        {bleStatus.lastError && (
-          <Text style={[styles.errorText, { color: theme.accent }]}>
-            {bleStatus.lastError}
-          </Text>
-        )}
 
         <View style={styles.btnRow}>
           <Pressable
@@ -159,9 +145,35 @@ export function SmartRingScreen({
             </Text>
           </Pressable>
         </View>
+
+        {/* Clear Connection & Error Status directly under Connect button */}
+        {(bleStatus.statusMessage || bleStatus.lastError) && (
+          <View
+            style={[
+              styles.statusBox,
+              {
+                backgroundColor: theme.surfaceElevated,
+                borderColor: bleStatus.lastError ? theme.accent : theme.border,
+              },
+            ]}
+          >
+            {bleStatus.statusMessage && (
+              <Text
+                style={[styles.statusLineText, { color: theme.textPrimary }]}
+              >
+                {bleStatus.statusMessage}
+              </Text>
+            )}
+            {bleStatus.lastError && (
+              <Text style={[styles.errorLineText, { color: theme.accent }]}>
+                {bleStatus.lastError}
+              </Text>
+            )}
+          </View>
+        )}
       </View>
 
-      {/* Accordion 1 (Collapsed by default): Live HID Key Tester & Ring Queue Sync Status */}
+      {/* Accordion 1 (Collapsed by default): Ring Button Tester & Queue Sync Status */}
       <View
         style={[
           styles.accordionCard,
@@ -173,7 +185,7 @@ export function SmartRingScreen({
           style={styles.accordionHeader}
         >
           <Text style={[styles.accordionTitle, { color: theme.textPrimary }]}>
-            {testerDrawerOpen ? '▾' : '▸'} HID Key Tester & Ring Queue Sync
+            {testerDrawerOpen ? '▾' : '▸'} Ring Button Tester & Queue Sync
             Status
           </Text>
         </Pressable>
@@ -202,12 +214,12 @@ export function SmartRingScreen({
             </View>
 
             <Text style={[styles.subHeading, { color: theme.textSecondary }]}>
-              Test Global HID Key Bridge
+              Test Live GATT Button Actions
             </Text>
             <View style={styles.testerButtons}>
               <Pressable
                 onPress={() =>
-                  simulateHidKeyPress(ANDROID_KEYCODE_SPACE, NOOR_RING_BLE_NAME)
+                  ringBleSync.simulateLiveButtonClick('increment')
                 }
                 style={[
                   styles.testChip,
@@ -217,17 +229,16 @@ export function SmartRingScreen({
                   },
                 ]}
               >
-                <Text style={[styles.testChipText, { color: theme.textPrimary }]}>
-                  Space (+1)
+                <Text
+                  style={[styles.testChipText, { color: theme.textPrimary }]}
+                >
+                  D9 Click (+1)
                 </Text>
               </Pressable>
 
               <Pressable
                 onPress={() =>
-                  simulateHidKeyPress(
-                    ANDROID_KEYCODE_DPAD_RIGHT,
-                    NOOR_RING_BLE_NAME
-                  )
+                  ringBleSync.simulateLiveButtonClick('next_dhikr')
                 }
                 style={[
                   styles.testChip,
@@ -237,15 +248,15 @@ export function SmartRingScreen({
                   },
                 ]}
               >
-                <Text style={[styles.testChipText, { color: theme.textPrimary }]}>
-                  Right (Next)
+                <Text
+                  style={[styles.testChipText, { color: theme.textPrimary }]}
+                >
+                  D8 (Next)
                 </Text>
               </Pressable>
 
               <Pressable
-                onPress={() =>
-                  simulateHidKeyPress(ANDROID_KEYCODE_R, NOOR_RING_BLE_NAME)
-                }
+                onPress={() => ringBleSync.simulateLiveButtonClick('reset')}
                 style={[
                   styles.testChip,
                   {
@@ -254,21 +265,23 @@ export function SmartRingScreen({
                   },
                 ]}
               >
-                <Text style={[styles.testChipText, { color: theme.textPrimary }]}>
-                  R (Reset)
+                <Text
+                  style={[styles.testChipText, { color: theme.textPrimary }]}
+                >
+                  D9 Hold (Reset)
                 </Text>
               </Pressable>
             </View>
 
             <View style={styles.logHeaderRow}>
               <Text style={[styles.subHeading, { color: theme.textSecondary }]}>
-                Recent HID Events ({recentHidEvents.length})
+                Recent Ring GATT Events ({recentEvents.length})
               </Text>
-              {recentHidEvents.length > 0 && (
+              {recentEvents.length > 0 && (
                 <Pressable
                   onPress={() => {
-                    clearRecentHidKeyEvents();
-                    setRecentHidEvents([]);
+                    ringBleSync.clearRecentLiveButtonEvents();
+                    setRecentEvents([]);
                   }}
                 >
                   <Text style={[styles.clearText, { color: theme.accent }]}>
@@ -278,12 +291,13 @@ export function SmartRingScreen({
               )}
             </View>
 
-            {recentHidEvents.length === 0 ? (
+            {recentEvents.length === 0 ? (
               <Text style={[styles.metaLine, { color: theme.textSecondary }]}>
-                Press a ring button or test key above to verify events.
+                Press D9/D8 on Noor Ring or tap a test button above to verify
+                live GATT notifications.
               </Text>
             ) : (
-              recentHidEvents.slice(0, 6).map((evt, idx) => (
+              recentEvents.slice(0, 6).map((evt, idx) => (
                 <View
                   key={`${evt.timestamp}-${idx}`}
                   style={[
@@ -297,12 +311,14 @@ export function SmartRingScreen({
                   <Text
                     style={[styles.logText, { color: theme.textPrimary }]}
                   >
-                    {evt.action.toUpperCase()} ({evt.hidUsageHex})
+                    {evt.action.toUpperCase()} ({evt.opcodeHex})
                   </Text>
                   <Text
                     style={[styles.logSubText, { color: theme.textSecondary }]}
                   >
-                    {evt.deviceName}
+                    {evt.simulated
+                      ? 'Test'
+                      : `#${evt.ringIndex + 1}${evt.ringCount !== null ? ` • ${evt.ringCount}` : ''}`}
                   </Text>
                 </View>
               ))
@@ -344,7 +360,8 @@ export function SmartRingScreen({
               • D8 / GPIO 8 — Side Button (Next counter in synced queue)
             </Text>
             <Text style={[styles.metaLine, { color: theme.textPrimary }]}>
-              • D9 / GPIO 9 — Main Thumb Button (Short click +1, Hold 600ms Reset)
+              • D9 / GPIO 9 — Main Thumb Button (Short click +1, Hold 600ms
+              Reset)
             </Text>
             <Text style={[styles.metaLine, { color: theme.textSecondary }]}>
               Note: Do not hold the Main Thumb Button (GPIO 9 / BOOT) while
@@ -366,7 +383,7 @@ export function SmartRingScreen({
           style={styles.accordionHeader}
         >
           <Text style={[styles.accordionTitle, { color: theme.textPrimary }]}>
-            {firmwareDrawerOpen ? '▾' : '▸'} Ring Firmware & Sync Service
+            {firmwareDrawerOpen ? '▾' : '▸'} Ring Firmware & GATT Service
           </Text>
         </Pressable>
 
@@ -375,10 +392,11 @@ export function SmartRingScreen({
             style={[styles.accordionBody, { borderTopColor: theme.border }]}
           >
             <Text style={[styles.metaLine, { color: theme.textPrimary }]}>
-              Board: XIAO_ESP32C3 • Partition: Huge APP (3MB No OTA / 1MB SPIFFS)
+              Board: XIAO_ESP32C3 • Partition: Huge APP (3MB No OTA / 1MB
+              SPIFFS)
             </Text>
             <Text style={[styles.metaLine, { color: theme.textSecondary }]}>
-              USB CDC On Boot: Enabled • Upload: 460800 (115200 on Android OTG)
+              USB CDC On Boot: Enabled • Serial Monitor: 115200 baud • MTU: 512
             </Text>
             <Text style={[styles.metaLine, { color: theme.textSecondary }]}>
               OLED Auto-Sleep: 60s inactivity to conserve 50mAh LiPo battery.
@@ -431,10 +449,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 19,
   },
-  errorText: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
   btnRow: {
     flexDirection: 'row',
     gap: 8,
@@ -461,6 +475,23 @@ const styles = StyleSheet.create({
   secondaryBtnText: {
     fontSize: 13,
     fontWeight: '700',
+  },
+  statusBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 4,
+  },
+  statusLineText: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  errorLineText: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
   },
   accordionCard: {
     borderRadius: 14,
@@ -507,7 +538,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   testChipText: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '700',
   },
   logHeaderRow: {

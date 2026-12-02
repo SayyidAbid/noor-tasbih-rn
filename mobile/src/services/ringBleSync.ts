@@ -15,14 +15,33 @@ export const NOOR_RING_SYNC_TX_UUID =
   '6e6f6f72-5269-6e67-5379-6e6300000003'; // Notify (Ring -> App)
 
 export const RING_OPCODE = {
+  // App -> Ring (SYNC_RX)
   QUEUE_BEGIN: 0x01,
   QUEUE_ITEM: 0x02,
   QUEUE_COMMIT: 0x03,
   REQUEST_OFFLINE_DELTAS: 0x04,
+
+  // Ring -> App (SYNC_TX Notify) — Offline sync & ACKs
   OFFLINE_DELTA_ITEM: 0x10,
   OFFLINE_SYNC_DONE: 0x11,
   QUEUE_COMMIT_ACK: 0x12,
+
+  // Ring -> App (SYNC_TX Notify) — Sandboxed live button clicks (Pure GATT)
+  LIVE_BTN_INCREMENT: 0x20, // D9 short click (+1)
+  LIVE_BTN_NEXT: 0x21, // D8 side button (Next counter)
+  LIVE_BTN_RESET: 0x22, // D9 long hold >= 600ms (Reset)
 } as const;
+
+export type RingLiveButtonAction = 'increment' | 'next_dhikr' | 'reset';
+
+export interface RingLiveButtonEvent {
+  action: RingLiveButtonAction;
+  opcodeHex: string;
+  ringIndex: number;
+  ringCount: number | null;
+  timestamp: number;
+  simulated?: boolean;
+}
 
 export type DecodedRingNotification =
   | {
@@ -41,6 +60,13 @@ export type DecodedRingNotification =
       activeIndex: number;
       totalCounters: number;
     }
+  | {
+      type: 'live_button';
+      action: RingLiveButtonAction;
+      opcodeHex: string;
+      ringIndex: number;
+      ringCount: number | null;
+    }
   | { type: 'unknown'; opcode: number };
 
 const BASE64_CHARS =
@@ -55,7 +81,10 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
     out += BASE64_CHARS[b0 >> 2];
     out += BASE64_CHARS[((b0 & 3) << 4) | (b1 >> 4)];
-    out += i + 1 < bytes.length ? BASE64_CHARS[((b1 & 15) << 2) | (b2 >> 6)] : '=';
+    out +=
+      i + 1 < bytes.length
+        ? BASE64_CHARS[((b1 & 15) << 2) | (b2 >> 6)]
+        : '=';
     out += i + 2 < bytes.length ? BASE64_CHARS[b2 & 63] : '=';
   }
   return out;
@@ -100,10 +129,8 @@ export function encodeQueueSyncFrames(
 
   const frames: Uint8Array[] = [];
 
-  // 1. Begin transaction frame
   frames.push(new Uint8Array([RING_OPCODE.QUEUE_BEGIN, totalCount, activeIndex]));
 
-  // 2. Compact record frames (max 32 bytes each)
   for (const item of items) {
     const titleStr = item.shortAsciiTitle.slice(0, 24);
     const frame = new Uint8Array(8 + titleStr.length);
@@ -121,7 +148,6 @@ export function encodeQueueSyncFrames(
     frames.push(frame);
   }
 
-  // 3. Commit to ESP32 Flash frame
   frames.push(new Uint8Array([RING_OPCODE.QUEUE_COMMIT]));
 
   return frames;
@@ -132,7 +158,7 @@ export function encodeRequestOfflineDeltasFrame(): Uint8Array {
 }
 
 /**
- * Decodes incoming Ring -> App SYNC_TX Notify frames.
+ * Decodes incoming Ring -> App SYNC_TX Notify frames (both live button clicks and offline deltas).
  */
 export function decodeRingNotifyFrame(
   bytes: Uint8Array
@@ -169,7 +195,82 @@ export function decodeRingNotifyFrame(
     };
   }
 
+  if (opcode === RING_OPCODE.LIVE_BTN_INCREMENT && bytes.length >= 6) {
+    return {
+      type: 'live_button',
+      action: 'increment',
+      opcodeHex: '0x20',
+      ringIndex: bytes[1],
+      ringCount: view.getUint32(2, true),
+    };
+  }
+
+  if (opcode === RING_OPCODE.LIVE_BTN_NEXT && bytes.length >= 6) {
+    return {
+      type: 'live_button',
+      action: 'next_dhikr',
+      opcodeHex: '0x21',
+      ringIndex: bytes[1],
+      ringCount: view.getUint32(2, true),
+    };
+  }
+
+  if (opcode === RING_OPCODE.LIVE_BTN_RESET && bytes.length >= 2) {
+    return {
+      type: 'live_button',
+      action: 'reset',
+      opcodeHex: '0x22',
+      ringIndex: bytes[1],
+      ringCount: 0,
+    };
+  }
+
   return { type: 'unknown', opcode };
+}
+
+/**
+ * Requests Android 12+ runtime Bluetooth permissions (BLUETOOTH_SCAN, BLUETOOTH_CONNECT,
+ * ACCESS_FINE_LOCATION) before scanning or connecting.
+ */
+export async function requestAndroidBlePermissions(): Promise<{
+  granted: boolean;
+  missingPermissions: string[];
+}> {
+  try {
+    // Dynamically require react-native so Node/Jest unit tests stay clean
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const RN = require('react-native') as typeof import('react-native');
+    if (RN.Platform.OS !== 'android') {
+      return { granted: true, missingPermissions: [] };
+    }
+
+    const apiLevel = Number(RN.Platform.Version) || 0;
+    const perms = RN.PermissionsAndroid.PERMISSIONS;
+
+    if (apiLevel >= 31) {
+      const required = [
+        perms.BLUETOOTH_SCAN,
+        perms.BLUETOOTH_CONNECT,
+        perms.ACCESS_FINE_LOCATION,
+      ];
+      const results = await RN.PermissionsAndroid.requestMultiple(required);
+      const missing = required.filter(
+        (perm) => results[perm] !== RN.PermissionsAndroid.RESULTS.GRANTED
+      );
+      return { granted: missing.length === 0, missingPermissions: missing };
+    }
+
+    const fineResult = await RN.PermissionsAndroid.request(
+      perms.ACCESS_FINE_LOCATION
+    );
+    const granted = fineResult === RN.PermissionsAndroid.RESULTS.GRANTED;
+    return {
+      granted,
+      missingPermissions: granted ? [] : [perms.ACCESS_FINE_LOCATION],
+    };
+  } catch {
+    return { granted: true, missingPermissions: [] };
+  }
 }
 
 export interface RingSyncStatusSnapshot {
@@ -177,11 +278,15 @@ export interface RingSyncStatusSnapshot {
   scanning: boolean;
   syncing: boolean;
   deviceName: string | null;
+  statusMessage: string | null;
   lastQueueSyncedAt: string | null;
   lastError: string | null;
 }
 
 type StatusListener = (status: RingSyncStatusSnapshot) => void;
+type LiveButtonListener = (event: RingLiveButtonEvent) => void;
+
+const MAX_RECENT_LIVE_EVENTS = 25;
 
 class RingBleSyncService {
   private manager: BleManager | null = null;
@@ -192,12 +297,15 @@ class RingBleSyncService {
     [];
   private syncedIndexToClientId: string[] = [];
   private statusListeners = new Set<StatusListener>();
+  private liveButtonListeners = new Set<LiveButtonListener>();
+  private recentLiveEvents: RingLiveButtonEvent[] = [];
 
   private status: RingSyncStatusSnapshot = {
     connected: false,
     scanning: false,
     syncing: false,
     deviceName: null,
+    statusMessage: 'Ready to connect to "Noor Ring".',
     lastQueueSyncedAt: null,
     lastError: null,
   };
@@ -221,6 +329,16 @@ class RingBleSyncService {
     }
   }
 
+  private emitLiveButtonEvent(event: RingLiveButtonEvent): void {
+    this.recentLiveEvents.unshift(event);
+    if (this.recentLiveEvents.length > MAX_RECENT_LIVE_EVENTS) {
+      this.recentLiveEvents.length = MAX_RECENT_LIVE_EVENTS;
+    }
+    for (const listener of this.liveButtonListeners) {
+      listener(event);
+    }
+  }
+
   public getStatus(): RingSyncStatusSnapshot {
     return this.status;
   }
@@ -233,18 +351,185 @@ class RingBleSyncService {
     };
   }
 
+  /**
+   * Subscribes to sandboxed live Ring button clicks received over SYNC_TX GATT Notify.
+   */
+  public subscribeLiveButtonEvents(listener: LiveButtonListener): () => void {
+    this.liveButtonListeners.add(listener);
+    return () => {
+      this.liveButtonListeners.delete(listener);
+    };
+  }
+
+  public getRecentLiveButtonEvents(): RingLiveButtonEvent[] {
+    return this.recentLiveEvents.slice();
+  }
+
+  public clearRecentLiveButtonEvents(): void {
+    this.recentLiveEvents.length = 0;
+  }
+
+  /**
+   * Simulates a Pure GATT Ring button notification for the collapsed Ring Button Tester.
+   */
+  public simulateLiveButtonClick(action: RingLiveButtonAction): RingLiveButtonEvent {
+    const opcodeHex =
+      action === 'increment'
+        ? '0x20'
+        : action === 'next_dhikr'
+          ? '0x21'
+          : '0x22';
+    const evt: RingLiveButtonEvent = {
+      action,
+      opcodeHex,
+      ringIndex: 0,
+      ringCount: null,
+      timestamp: Date.now(),
+      simulated: true,
+    };
+    this.emitLiveButtonEvent(evt);
+    return evt;
+  }
+
+  private async connectAndInitializeDevice(device: Device): Promise<boolean> {
+    this.updateStatus({
+      scanning: false,
+      statusMessage: `Connecting to ${device.name ?? NOOR_RING_BLE_NAME}...`,
+      lastError: null,
+    });
+
+    const isAlreadyConnected = await device.isConnected().catch(() => false);
+    const connected = isAlreadyConnected ? device : await device.connect();
+
+    let isAndroid = false;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { Platform } = require('react-native') as typeof import('react-native');
+      isAndroid = Platform.OS === 'android';
+    } catch {
+      isAndroid = false;
+    }
+
+    if (isAndroid) {
+      this.updateStatus({
+        statusMessage: 'Negotiating BLE MTU (512 bytes)...',
+      });
+      try {
+        await connected.requestMTU(512);
+      } catch {
+        // Fallback gracefully if peripheral negotiates a smaller MTU
+      }
+    }
+
+    this.updateStatus({
+      statusMessage: 'Discovering Noor Ring Sync GATT service...',
+    });
+    await connected.discoverAllServicesAndCharacteristics();
+    this.attachConnectedDevice(connected);
+
+    // Pull buffered offline deltas from Ring first, then push latest activeQueue
+    await this.requestOfflineDeltasFromRing();
+    await this.pushActiveQueueToRing();
+    return true;
+  }
+
   public async scanAndConnect(timeoutMs: number = 12000): Promise<boolean> {
     if (this.connectedDevice) {
+      this.updateStatus({
+        statusMessage: `Connected to ${this.connectedDevice.name ?? NOOR_RING_BLE_NAME}.`,
+        lastError: null,
+      });
       return true;
     }
 
-    const manager = this.getBleManager();
-    this.updateStatus({ scanning: true, lastError: null });
+    // 1. Request Android 12+ runtime Bluetooth permissions first
+    this.updateStatus({
+      scanning: true,
+      statusMessage: 'Requesting Bluetooth permissions...',
+      lastError: null,
+    });
+
+    const permResult = await requestAndroidBlePermissions();
+    if (!permResult.granted) {
+      this.updateStatus({
+        scanning: false,
+        statusMessage: 'Bluetooth permission required.',
+        lastError:
+          'Allow Nearby Devices (Bluetooth Scan & Connect) and Location permissions in Android Settings to connect to Noor Ring.',
+      });
+      return false;
+    }
+
+    let manager: BleManager;
+    try {
+      manager = this.getBleManager();
+    } catch (err) {
+      this.updateStatus({
+        scanning: false,
+        statusMessage: 'Bluetooth unavailable.',
+        lastError:
+          err instanceof Error
+            ? err.message
+            : 'Bluetooth Low Energy is unavailable on this device.',
+      });
+      return false;
+    }
+
+    // 2. Confirm Bluetooth radio is powered on
+    try {
+      const bleState = await manager.state();
+      if (bleState !== 'PoweredOn') {
+        this.updateStatus({
+          scanning: false,
+          statusMessage: `Bluetooth is ${bleState}.`,
+          lastError: 'Please turn on Bluetooth and try connecting again.',
+        });
+        return false;
+      }
+    } catch {
+      // Continue cleanly if adapter state query is unsupported
+    }
+
+    // 3. Check already-connected GATT devices FIRST before scanning
+    this.updateStatus({
+      scanning: true,
+      statusMessage: 'Checking already-connected Noor Ring devices...',
+      lastError: null,
+    });
+
+    try {
+      const existingDevices = await manager.connectedDevices([
+        NOOR_RING_SYNC_SERVICE_UUID,
+      ]);
+      const matchedExisting = existingDevices.find(
+        (d) =>
+          d.name === NOOR_RING_BLE_NAME ||
+          d.localName === NOOR_RING_BLE_NAME ||
+          existingDevices.length > 0
+      );
+      if (matchedExisting) {
+        await this.connectAndInitializeDevice(matchedExisting);
+        return true;
+      }
+    } catch {
+      // Proceed to BLE scan if connectedDevices query fails
+    }
+
+    // 4. Scan for "Noor Ring" by service UUID or advertised name
+    this.updateStatus({
+      scanning: true,
+      statusMessage: 'Scanning for "Noor Ring"...',
+      lastError: null,
+    });
 
     return new Promise<boolean>((resolve) => {
       let settled = false;
 
-      const finish = (ok: boolean, error?: string) => {
+      const finish = (
+        ok: boolean,
+        message: string,
+        error: string | null = null
+      ) => {
         if (settled) return;
         settled = true;
         try {
@@ -254,22 +539,27 @@ class RingBleSyncService {
         }
         this.updateStatus({
           scanning: false,
-          lastError: error ?? null,
+          statusMessage: message,
+          lastError: error,
         });
         resolve(ok);
       };
 
       const timer = setTimeout(() => {
-        finish(false, 'Could not find "Noor Ring" nearby. Ensure Bluetooth is on.');
+        finish(
+          false,
+          'Scan timed out.',
+          'Could not find "Noor Ring" nearby. Make sure the ring is powered on, Bluetooth is enabled, and Location is turned on.'
+        );
       }, timeoutMs);
 
       manager.startDeviceScan(
-        [NOOR_RING_SYNC_SERVICE_UUID],
+        null,
         { allowDuplicates: false },
         async (error, device) => {
           if (error) {
             clearTimeout(timer);
-            finish(false, error.message);
+            finish(false, 'Bluetooth scan error.', error.message);
             return;
           }
 
@@ -286,38 +576,26 @@ class RingBleSyncService {
           }
 
           clearTimeout(timer);
-          manager.stopDeviceScan();
+          try {
+            manager.stopDeviceScan();
+          } catch {
+            // Ignore stop scan error
+          }
 
           try {
-            const connected = await device.connect();
-            let isAndroid = false;
-            try {
-              // eslint-disable-next-line @typescript-eslint/no-var-requires
-              const { Platform } = require('react-native') as typeof import('react-native');
-              isAndroid = Platform.OS === 'android';
-            } catch {
-              isAndroid = false;
-            }
-            if (isAndroid) {
-              try {
-                await connected.requestMTU(512);
-              } catch {
-                // Fallback gracefully if peripheral negotiates a smaller MTU
-              }
-            }
-            await connected.discoverAllServicesAndCharacteristics();
-            this.attachConnectedDevice(connected);
-            finish(true);
-
-            // Pull offline counts from Ring first, then push latest activeQueue if pending
-            await this.requestOfflineDeltasFromRing();
-            await this.pushActiveQueueToRing();
+            await this.connectAndInitializeDevice(device);
+            finish(
+              true,
+              `Connected to ${device.name ?? NOOR_RING_BLE_NAME}.`,
+              null
+            );
           } catch (connectErr) {
             finish(
               false,
+              'Connection failed.',
               connectErr instanceof Error
                 ? connectErr.message
-                : 'Failed to connect to Noor Ring'
+                : 'Failed to connect to Noor Ring.'
             );
           }
         }
@@ -331,12 +609,13 @@ class RingBleSyncService {
     this.updateStatus({
       connected: true,
       deviceName: device.name ?? NOOR_RING_BLE_NAME,
+      statusMessage: `Connected to ${device.name ?? NOOR_RING_BLE_NAME}.`,
       lastError: null,
     });
 
     this.disconnectSub?.remove();
     this.disconnectSub = device.onDisconnected(() => {
-      this.cleanupDeviceState();
+      this.cleanupDeviceState('Noor Ring disconnected.');
     });
 
     this.notifySub?.remove();
@@ -354,6 +633,18 @@ class RingBleSyncService {
   }
 
   private handleIncomingNotification(msg: DecodedRingNotification): void {
+    if (msg.type === 'live_button') {
+      this.emitLiveButtonEvent({
+        action: msg.action,
+        opcodeHex: msg.opcodeHex,
+        ringIndex: msg.ringIndex,
+        ringCount: msg.ringCount,
+        timestamp: Date.now(),
+        simulated: false,
+      });
+      return;
+    }
+
     if (msg.type === 'offline_delta') {
       this.pendingOfflineDeltas.push({
         index: msg.index,
@@ -396,6 +687,12 @@ class RingBleSyncService {
         });
       }
 
+      if (mappedDeltas.length > 0) {
+        this.updateStatus({
+          statusMessage: `Synced ${mappedDeltas.length} offline counter updates from Noor Ring.`,
+        });
+      }
+
       this.pendingOfflineDeltas = [];
       return;
     }
@@ -403,7 +700,10 @@ class RingBleSyncService {
     if (msg.type === 'queue_commit_ack') {
       const nowIso = new Date().toISOString();
       useTasbihStore.getState().clearRingSyncPending();
-      this.updateStatus({ lastQueueSyncedAt: nowIso });
+      this.updateStatus({
+        lastQueueSyncedAt: nowIso,
+        statusMessage: `Synced ${msg.totalCounters} active counters to Noor Ring.`,
+      });
     }
   }
 
@@ -443,7 +743,11 @@ class RingBleSyncService {
     this.syncedIndexToClientId = payload.items.map((item) => item.clientId);
     const frames = encodeQueueSyncFrames(payload);
 
-    this.updateStatus({ syncing: true, lastError: null });
+    this.updateStatus({
+      syncing: true,
+      statusMessage: `Syncing ${payload.items.length} active counters to Noor Ring...`,
+      lastError: null,
+    });
     try {
       for (const frame of frames) {
         const b64 = bytesToBase64(frame);
@@ -459,11 +763,13 @@ class RingBleSyncService {
       this.updateStatus({
         syncing: false,
         lastQueueSyncedAt: nowIso,
+        statusMessage: `Synced ${payload.items.length} active counters to Noor Ring.`,
       });
       return true;
     } catch (err) {
       this.updateStatus({
         syncing: false,
+        statusMessage: 'Queue sync failed.',
         lastError:
           err instanceof Error ? err.message : 'Queue sync to Ring failed',
       });
@@ -486,10 +792,10 @@ class RingBleSyncService {
         // Ignore already disconnected
       }
     }
-    this.cleanupDeviceState();
+    this.cleanupDeviceState('Disconnected from Noor Ring.');
   }
 
-  private cleanupDeviceState(): void {
+  private cleanupDeviceState(message: string): void {
     this.notifySub?.remove();
     this.notifySub = null;
     this.disconnectSub?.remove();
@@ -498,8 +804,10 @@ class RingBleSyncService {
     useTasbihStore.getState().setHardwareConnection('ring', false);
     this.updateStatus({
       connected: false,
+      scanning: false,
       syncing: false,
       deviceName: null,
+      statusMessage: message,
     });
   }
 }

@@ -239,7 +239,7 @@ export function MainCounterScreen(): React.JSX.Element {
     resetCounter();
   }, [resetCounter]);
 
-  // Global BLE HID Key Listener (KEYCODE_SPACE -> +1, DPAD_RIGHT -> Next, KEYCODE_R -> Reset)
+  // Global BLE HID Key Listener (Bio-Sensor / keyboard fallback)
   useEffect(() => {
     const unsubscribe = subscribeToHidKeyEvents((event) => {
       const targetDevice = event.deviceName.toLowerCase().includes('bio')
@@ -257,6 +257,20 @@ export function MainCounterScreen(): React.JSX.Element {
     });
     return unsubscribe;
   }, [handleCountTap, handleReset, nextCounter, setHardwareConnection]);
+
+  // Sandboxed Pure Custom BLE GATT Live Button Listener for "Noor Ring" (SYNC_TX 0x20/0x21/0x22)
+  useEffect(() => {
+    const unsubscribe = ringBleSync.subscribeLiveButtonEvents((event) => {
+      if (event.action === 'increment') {
+        handleCountTap();
+      } else if (event.action === 'next_dhikr') {
+        nextCounter();
+      } else if (event.action === 'reset') {
+        handleReset();
+      }
+    });
+    return unsubscribe;
+  }, [handleCountTap, handleReset, nextCounter]);
 
   // Auto-push updated activeQueue to "Noor Ring" over BLE GATT whenever connected & pending
   useEffect(() => {
