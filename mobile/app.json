@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "Noor Tasbih",
+    "slug": "noor-tasbih",
+    "version": "1.0.0",
+    "newArchEnabled": true,
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#09090b",
+    "android": {
+      "package": "com.noortasbih.app",
+      "backgroundColor": "#09090b",
+      "permissions": [
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.VIBRATE"
+      ]
+    },
+    "ios": {
+      "bundleIdentifier": "com.noortasbih.app",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "Noor Tasbih uses Bluetooth to sync your active Dhikr queue and counts with your Noor Ring."
+      }
+    },
+    "plugins": [
+      "react-native-ble-plx"
+    ]
+  }
+}
