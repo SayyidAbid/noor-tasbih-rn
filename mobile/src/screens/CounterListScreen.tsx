@@ -44,6 +44,7 @@ export function CounterListScreen({
   const dailyLogs = useTasbihStore((s) => s.dailyLogs);
   const preferences = useTasbihStore((s) => s.preferences);
   const currentCounterId = useTasbihStore((s) => s.currentCounterId);
+  const queueVersion = useTasbihStore((s) => s.queueVersion);
   const ringSyncPending = useTasbihStore((s) => s.ringSyncPending);
 
   const selectCounter = useTasbihStore((s) => s.selectCounter);
@@ -68,7 +69,7 @@ export function CounterListScreen({
 
   const fullActiveQueue = useMemo(
     () => selectActiveQueue(counters, preferences.listSortMode, dailyLogs),
-    [counters, preferences.listSortMode, dailyLogs]
+    [counters, preferences.listSortMode, dailyLogs, queueVersion]
   );
 
   const sections = useMemo(
@@ -80,7 +81,7 @@ export function CounterListScreen({
         filterId,
         searchQuery
       ),
-    [counters, dailyLogs, preferences.listSortMode, filterId, searchQuery]
+    [counters, dailyLogs, preferences.listSortMode, filterId, searchQuery, queueVersion]
   );
 
   const currentSortLabel =
@@ -582,6 +583,7 @@ export function CounterListScreen({
       {sections.canDragReorder ? (
         <DraggableFlatList
           data={sections.activeItems}
+          extraData={queueVersion}
           keyExtractor={(item) => item.clientId}
           renderItem={renderDraggableItem}
           onDragEnd={({ data }) => {
@@ -624,7 +626,8 @@ export function CounterListScreen({
       <Modal
         visible={backupModalVisible}
         animationType="slide"
-        presentationStyle="pageSheet"
+        presentationStyle="fullScreen"
+        statusBarTranslucent={false}
         onRequestClose={() => setBackupModalVisible(false)}
       >
         <SafeAreaView
@@ -890,6 +893,8 @@ const styles = StyleSheet.create({
   },
   modalSafe: {
     flex: 1,
+    width: '100%',
+    height: '100%',
   },
   modalHeader: {
     flexDirection: 'row',

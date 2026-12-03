@@ -52,6 +52,7 @@ export function MainCounterScreen(): React.JSX.Element {
   const preferences = useTasbihStore((s) => s.preferences);
   const subscription = useTasbihStore((s) => s.subscription);
   const currentCounterId = useTasbihStore((s) => s.currentCounterId);
+  const queueVersion = useTasbihStore((s) => s.queueVersion);
   const groupModeEnabled = useTasbihStore((s) => s.groupModeEnabled);
   const groupSize = useTasbihStore((s) => s.groupSize);
   const proDemoEnabled = useTasbihStore((s) => s.proDemoEnabled);
@@ -104,7 +105,7 @@ export function MainCounterScreen(): React.JSX.Element {
 
   const activeQueue = useMemo(
     () => selectActiveQueue(counters, preferences.listSortMode, dailyLogs),
-    [counters, preferences.listSortMode, dailyLogs]
+    [counters, preferences.listSortMode, dailyLogs, queueVersion]
   );
 
   const currentCounter = useMemo(
@@ -277,7 +278,7 @@ export function MainCounterScreen(): React.JSX.Element {
     if (ringConnected && ringSyncPending) {
       void ringBleSync.syncIfConnectedAndPending();
     }
-  }, [ringConnected, ringSyncPending]);
+  }, [ringConnected, ringSyncPending, queueVersion]);
 
   const handleToggleTapSound = useCallback(() => {
     updatePreferences({
@@ -337,9 +338,10 @@ export function MainCounterScreen(): React.JSX.Element {
   const groupTotal = (currentCounter?.currentCount ?? 0) * groupSize;
 
   return (
-    <SafeAreaView
-      style={[styles.safe, { backgroundColor: theme.background }]}
-    >
+    <View style={[styles.root, { backgroundColor: theme.background }]}>
+      <SafeAreaView
+        style={[styles.safe, { backgroundColor: theme.background }]}
+      >
       {/* STRICT UNCLUTTERED TOP BAR: ONLY 3 controls — Quick Edit (✎), Timer Pill, Menu (⋮) */}
       <View style={styles.topBar}>
         {!theme.isStealth ? (
@@ -811,7 +813,7 @@ export function MainCounterScreen(): React.JSX.Element {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Previous Dhikr"
-                onPress={() => prevCounter()}
+                onPress={() => useTasbihStore.getState().prevCounter()}
                 style={[
                   styles.navArrowBtn,
                   {
@@ -839,8 +841,8 @@ export function MainCounterScreen(): React.JSX.Element {
               resetGestureMode={preferences.resetGestureMode}
               disabled={lapLockVisible}
               onTap={handleCountTap}
-              onSwipeNext={() => nextCounter()}
-              onSwipePrev={() => prevCounter()}
+              onSwipeNext={() => useTasbihStore.getState().nextCounter()}
+              onSwipePrev={() => useTasbihStore.getState().prevCounter()}
               onResetGesture={() => handleReset()}
               onPressStateChange={setDialPressed}
             >
@@ -859,7 +861,7 @@ export function MainCounterScreen(): React.JSX.Element {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Next Dhikr"
-                onPress={() => nextCounter()}
+                onPress={() => useTasbihStore.getState().nextCounter()}
                 style={[
                   styles.navArrowBtn,
                   {
@@ -1003,7 +1005,9 @@ export function MainCounterScreen(): React.JSX.Element {
         </View>
       )}
 
-      {/* Modals */}
+      </SafeAreaView>
+
+      {/* Root-Level Modals (rendered outside SafeAreaView and header rows for RN New Architecture) */}
       <QuickEditModal
         visible={quickEditVisible}
         counter={currentCounter}
@@ -1024,7 +1028,7 @@ export function MainCounterScreen(): React.JSX.Element {
         theme={theme}
         onNextDhikr={() => {
           setLapLockVisible(false);
-          nextCounter();
+          useTasbihStore.getState().nextCounter();
         }}
         onContinueNextRound={() => {
           setLapLockVisible(false);
@@ -1061,11 +1065,16 @@ export function MainCounterScreen(): React.JSX.Element {
           }
         }}
       />
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
+  },
   safe: {
     flex: 1,
     paddingHorizontal: 18,

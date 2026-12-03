@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   exportBackupToGoogleDrive,
   exportBackupToLocalFile,
@@ -23,8 +23,6 @@ export function BackupSyncHub({
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [driveTokenInput, setDriveTokenInput] = useState('');
-  const [showDriveInput, setShowDriveInput] = useState(false);
 
   const pendingItemsCount =
     pendingSync.dirtyCounterIds.length +
@@ -91,16 +89,11 @@ export function BackupSyncHub({
   };
 
   const handleDriveExport = async () => {
-    if (!driveTokenInput.trim()) {
-      setShowDriveInput(true);
-      setStatusMessage('Enter your Google Drive access token to export.');
-      return;
-    }
     setBusyAction('drive_export');
     setStatusMessage(null);
     try {
-      await exportBackupToGoogleDrive(driveTokenInput);
-      setStatusMessage('Backup uploaded to Google Drive.');
+      await exportBackupToGoogleDrive();
+      setStatusMessage('Select "Save to Drive" in the share sheet to finish.');
     } catch (err) {
       setStatusMessage(
         err instanceof Error ? err.message : 'Google Drive export failed.'
@@ -111,18 +104,15 @@ export function BackupSyncHub({
   };
 
   const handleDriveRestore = async () => {
-    if (!driveTokenInput.trim()) {
-      setShowDriveInput(true);
-      setStatusMessage('Enter your Google Drive access token to restore.');
-      return;
-    }
     setBusyAction('drive_restore');
     setStatusMessage(null);
     try {
-      const res = await restoreBackupFromGoogleDrive(driveTokenInput);
-      setStatusMessage(
-        `Restored ${res.countersRestored} counters and merged ${res.logsMerged} daily logs from Google Drive.`
-      );
+      const res = await restoreBackupFromGoogleDrive();
+      if (!res.cancelled) {
+        setStatusMessage(
+          `Restored ${res.countersRestored ?? 0} counters and merged ${res.logsMerged ?? 0} daily logs from Google Drive.`
+        );
+      }
     } catch (err) {
       setStatusMessage(
         err instanceof Error ? err.message : 'Google Drive restore failed.'
@@ -181,13 +171,15 @@ export function BackupSyncHub({
             { backgroundColor: theme.accent, borderColor: theme.accent },
           ]}
         >
-          <Text style={[styles.primaryBtnText, { color: theme.accentContrast }]}>
+          <Text
+            style={[styles.primaryBtnText, { color: theme.accentContrast }]}
+          >
             {busyAction === 'cloud' ? 'Syncing...' : 'Sync Now'}
           </Text>
         </Pressable>
       </View>
 
-      {/* 2. Google Drive Export / Restore */}
+      {/* 2. Google Drive Export / Restore (1-tap Native Share & Document Picker) */}
       <View
         style={[
           styles.card,
@@ -198,28 +190,10 @@ export function BackupSyncHub({
           Google Drive Backup
         </Text>
         <Text style={[styles.cardDesc, { color: theme.textSecondary }]}>
-          Export or restore your complete Counter List, queue order, settings,
-          and daily history to Google Drive.
+          Tap Export to save your full Counter List, queue order, settings, and
+          daily history directly via Save to Drive, or Restore by picking the
+          backup file from Google Drive.
         </Text>
-
-        {showDriveInput && (
-          <TextInput
-            value={driveTokenInput}
-            onChangeText={setDriveTokenInput}
-            placeholder="Paste Google OAuth access token"
-            placeholderTextColor={theme.textSecondary}
-            autoCapitalize="none"
-            secureTextEntry
-            style={[
-              styles.input,
-              {
-                backgroundColor: theme.surfaceElevated,
-                borderColor: theme.border,
-                color: theme.textPrimary,
-              },
-            ]}
-          />
-        )}
 
         <View style={styles.btnRow}>
           <Pressable
@@ -233,8 +207,12 @@ export function BackupSyncHub({
               },
             ]}
           >
-            <Text style={[styles.secondaryBtnText, { color: theme.textPrimary }]}>
-              {busyAction === 'drive_export' ? 'Uploading...' : 'Export to Drive'}
+            <Text
+              style={[styles.secondaryBtnText, { color: theme.textPrimary }]}
+            >
+              {busyAction === 'drive_export'
+                ? 'Opening...'
+                : 'Export to Google Drive'}
             </Text>
           </Pressable>
 
@@ -249,9 +227,11 @@ export function BackupSyncHub({
               },
             ]}
           >
-            <Text style={[styles.secondaryBtnText, { color: theme.textPrimary }]}>
+            <Text
+              style={[styles.secondaryBtnText, { color: theme.textPrimary }]}
+            >
               {busyAction === 'drive_restore'
-                ? 'Restoring...'
+                ? 'Picking...'
                 : 'Restore from Drive'}
             </Text>
           </Pressable>
@@ -285,7 +265,9 @@ export function BackupSyncHub({
               },
             ]}
           >
-            <Text style={[styles.secondaryBtnText, { color: theme.textPrimary }]}>
+            <Text
+              style={[styles.secondaryBtnText, { color: theme.textPrimary }]}
+            >
               {busyAction === 'local_export'
                 ? 'Exporting...'
                 : 'Export .json'}
@@ -303,7 +285,9 @@ export function BackupSyncHub({
               },
             ]}
           >
-            <Text style={[styles.secondaryBtnText, { color: theme.textPrimary }]}>
+            <Text
+              style={[styles.secondaryBtnText, { color: theme.textPrimary }]}
+            >
               {busyAction === 'local_import'
                 ? 'Importing...'
                 : 'Import .json'}
@@ -357,13 +341,6 @@ const styles = StyleSheet.create({
   metaLine: {
     fontSize: 12,
   },
-  input: {
-    borderRadius: 10,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontSize: 13,
-  },
   primaryBtn: {
     marginTop: 4,
     paddingVertical: 11,
@@ -383,6 +360,7 @@ const styles = StyleSheet.create({
   secondaryBtn: {
     flex: 1,
     paddingVertical: 11,
+    paddingHorizontal: 6,
     borderRadius: 11,
     borderWidth: 1,
     alignItems: 'center',
@@ -390,5 +368,6 @@ const styles = StyleSheet.create({
   secondaryBtnText: {
     fontSize: 12,
     fontWeight: '700',
+    textAlign: 'center',
   },
 });

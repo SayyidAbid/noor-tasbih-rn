@@ -54,6 +54,7 @@ export function OnboardingTutorialModal({
     <Modal
       visible={visible}
       transparent
+      statusBarTranslucent
       animationType="fade"
       onRequestClose={handleFinish}
     >
@@ -165,11 +166,16 @@ export function OnboardingTutorialModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
+    width: '100%',
+    height: '100%',
     backgroundColor: 'rgba(0,0,0,0.78)',
     justifyContent: 'center',
-    padding: 22,
+    alignItems: 'center',
+    padding: 16,
   },
   card: {
+    width: '92%',
+    maxWidth: 440,
     borderRadius: 22,
     borderWidth: 1,
     padding: 22,

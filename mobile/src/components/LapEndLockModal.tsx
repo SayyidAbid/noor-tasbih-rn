@@ -31,6 +31,7 @@ export function LapEndLockModal({
     <Modal
       visible={visible}
       transparent
+      statusBarTranslucent
       animationType="fade"
       onRequestClose={onContinueNextRound}
     >
@@ -113,11 +114,16 @@ export function LapEndLockModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
+    width: '100%',
+    height: '100%',
     backgroundColor: 'rgba(0,0,0,0.75)',
     justifyContent: 'center',
-    padding: 24,
+    alignItems: 'center',
+    padding: 16,
   },
   card: {
+    width: '92%',
+    maxWidth: 420,
     borderRadius: 22,
     borderWidth: 1,
     padding: 22,

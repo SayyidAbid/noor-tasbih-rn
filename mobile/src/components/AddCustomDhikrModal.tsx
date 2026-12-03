@@ -66,6 +66,7 @@ export function AddCustomDhikrModal({
     <Modal
       visible={visible}
       transparent
+      statusBarTranslucent
       animationType="fade"
       onRequestClose={handleClose}
     >
@@ -245,11 +246,16 @@ export function AddCustomDhikrModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
+    width: '100%',
+    height: '100%',
     backgroundColor: 'rgba(0,0,0,0.74)',
     justifyContent: 'center',
-    padding: 20,
+    alignItems: 'center',
+    padding: 16,
   },
   card: {
+    width: '92%',
+    maxWidth: 440,
     borderRadius: 20,
     borderWidth: 1,
     padding: 18,

@@ -51,7 +51,8 @@ export function SubscriptionPosterModal({
     <Modal
       visible={visible}
       animationType="slide"
-      presentationStyle="pageSheet"
+      presentationStyle="fullScreen"
+      statusBarTranslucent={false}
       onRequestClose={onClose}
     >
       <SafeAreaView
@@ -260,6 +261,8 @@ export function SubscriptionPosterModal({
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
+    width: '100%',
+    height: '100%',
   },
   header: {
     flexDirection: 'row',

@@ -2,8 +2,6 @@ import { getLocalDateKey, useTasbihStore } from '../store/useTasbihStore';
 import { BackupSnapshot } from './apiClient';
 import { DailyLog, DhikrCounter } from '../types/models';
 
-const DRIVE_BACKUP_FILENAME = 'noor-tasbih-backup.json';
-
 export function buildLocalBackupSnapshot(): BackupSnapshot {
   const state = useTasbihStore.getState();
   return {
@@ -43,8 +41,7 @@ export function parseBackupSnapshotJson(rawJson: string): BackupSnapshot {
       lapLimit: Math.max(1, Number(c.lapLimit) || 33),
       currentCount: Math.max(0, Number(c.currentCount) || 0),
       isActive: typeof c.isActive === 'boolean' ? c.isActive : true,
-      customOrder:
-        typeof c.customOrder === 'number' ? c.customOrder : index,
+      customOrder: typeof c.customOrder === 'number' ? c.customOrder : index,
       defaultOrder:
         typeof c.defaultOrder === 'number' ? c.defaultOrder : undefined,
       isDailyRoutine: Boolean(c.isDailyRoutine),
@@ -135,7 +132,7 @@ export function restoreBackupSnapshotIntoStore(
   };
 }
 
-export async function exportBackupToLocalFile(): Promise<{
+async function writeAndShareBackupJson(dialogTitle: string): Promise<{
   fileUri: string;
   shared: boolean;
 }> {
@@ -160,7 +157,8 @@ export async function exportBackupToLocalFile(): Promise<{
   if (await Sharing.isAvailableAsync()) {
     await Sharing.shareAsync(fileUri, {
       mimeType: 'application/json',
-      dialogTitle: 'Save Noor Tasbih Backup',
+      dialogTitle,
+      UTI: 'public.json',
     });
     shared = true;
   }
@@ -168,7 +166,7 @@ export async function exportBackupToLocalFile(): Promise<{
   return { fileUri, shared };
 }
 
-export async function importBackupFromLocalFile(): Promise<{
+async function pickAndRestoreBackupJson(): Promise<{
   cancelled: boolean;
   countersRestored?: number;
   logsMerged?: number;
@@ -179,7 +177,7 @@ export async function importBackupFromLocalFile(): Promise<{
   const FileSystem = require('expo-file-system') as typeof import('expo-file-system');
 
   const picked = await DocumentPicker.getDocumentAsync({
-    type: 'application/json',
+    type: ['application/json', 'text/plain', '*/*'],
     copyToCacheDirectory: true,
   });
 
@@ -195,100 +193,40 @@ export async function importBackupFromLocalFile(): Promise<{
   return { cancelled: false, ...summary };
 }
 
-/**
- * Exports full JSON snapshot to the user's Google Drive using Google Drive REST API v3.
- */
-export async function exportBackupToGoogleDrive(
-  accessToken: string
-): Promise<{ fileId: string }> {
-  const token = accessToken.trim();
-  if (!token) {
-    throw new Error('Connect a Google Drive access token first.');
-  }
+export async function exportBackupToLocalFile(): Promise<{
+  fileUri: string;
+  shared: boolean;
+}> {
+  return writeAndShareBackupJson('Save Noor Tasbih Backup (.json)');
+}
 
-  const snapshot = buildLocalBackupSnapshot();
-  const metadata = {
-    name: DRIVE_BACKUP_FILENAME,
-    mimeType: 'application/json',
-  };
-
-  const boundary = 'noor_tasbih_drive_boundary';
-  const multipartBody = [
-    `--${boundary}`,
-    'Content-Type: application/json; charset=UTF-8',
-    '',
-    JSON.stringify(metadata),
-    `--${boundary}`,
-    'Content-Type: application/json',
-    '',
-    JSON.stringify(snapshot, null, 2),
-    `--${boundary}--`,
-  ].join('\r\n');
-
-  const res = await fetch(
-    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': `multipart/related; boundary=${boundary}`,
-      },
-      body: multipartBody,
-    }
-  );
-
-  if (!res.ok) {
-    throw new Error(`Google Drive upload failed (${res.status}).`);
-  }
-
-  const json = (await res.json()) as { id?: string };
-  return { fileId: json.id ?? 'uploaded' };
+export async function importBackupFromLocalFile(): Promise<{
+  cancelled: boolean;
+  countersRestored?: number;
+  logsMerged?: number;
+}> {
+  return pickAndRestoreBackupJson();
 }
 
 /**
- * Restores the most recent noor-tasbih-backup.json snapshot from the user's Google Drive.
+ * Exports full JSON snapshot and opens Android's native share sheet (expo-sharing),
+ * where "Save to Drive" uses the phone's signed-in Google account in 1 tap.
  */
-export async function restoreBackupFromGoogleDrive(
-  accessToken: string
-): Promise<{ countersRestored: number; logsMerged: number }> {
-  const token = accessToken.trim();
-  if (!token) {
-    throw new Error('Connect a Google Drive access token first.');
-  }
+export async function exportBackupToGoogleDrive(): Promise<{
+  fileUri: string;
+  shared: boolean;
+}> {
+  return writeAndShareBackupJson('Save Noor Tasbih Backup to Google Drive');
+}
 
-  const query = encodeURIComponent(
-    `name='${DRIVE_BACKUP_FILENAME}' and trashed=false`
-  );
-  const listRes = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${query}&orderBy=modifiedTime desc&pageSize=1&fields=files(id,name,modifiedTime)`,
-    {
-      headers: { Authorization: `Bearer ${token}` },
-    }
-  );
-
-  if (!listRes.ok) {
-    throw new Error(`Google Drive lookup failed (${listRes.status}).`);
-  }
-
-  const listJson = (await listRes.json()) as {
-    files?: Array<{ id: string; name: string }>;
-  };
-  const latestFile = listJson.files?.[0];
-  if (!latestFile) {
-    throw new Error('No Noor Tasbih backup found in Google Drive.');
-  }
-
-  const fileRes = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${latestFile.id}?alt=media`,
-    {
-      headers: { Authorization: `Bearer ${token}` },
-    }
-  );
-  if (!fileRes.ok) {
-    throw new Error(`Failed to download backup from Google Drive (${fileRes.status}).`);
-  }
-
-  const rawJson = await fileRes.text();
-  const snapshot = parseBackupSnapshotJson(rawJson);
-  return restoreBackupSnapshotIntoStore(snapshot);
+/**
+ * Opens Android's native document picker (expo-document-picker) so the user can
+ * pick their Noor Tasbih .json backup directly from Google Drive.
+ */
+export async function restoreBackupFromGoogleDrive(): Promise<{
+  cancelled: boolean;
+  countersRestored?: number;
+  logsMerged?: number;
+}> {
+  return pickAndRestoreBackupJson();
 }

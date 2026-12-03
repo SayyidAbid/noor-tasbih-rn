@@ -171,12 +171,18 @@ describe('useTasbihStore offline queue & reset invariants', () => {
     expect(useTasbihStore.getState().undoLastReset()).toBe(true);
     expect(useTasbihStore.getState().getCurrentCounter()?.currentCount).toBe(2);
 
-    // Sort change flags ringSyncPending = true
+    // Sort change returns a new sorted counters reference, bumps queueVersion, and updates nextCounter() immediately
+    const beforeSortCounters = useTasbihStore.getState().counters;
+    const beforeVersion = useTasbihStore.getState().queueVersion;
     useTasbihStore.getState().clearRingSyncPending();
     useTasbihStore.getState().setListSortMode('az');
     expect(useTasbihStore.getState().ringSyncPending).toBe(true);
+    expect(useTasbihStore.getState().counters).not.toBe(beforeSortCounters);
+    expect(useTasbihStore.getState().counters[0].title).toBe('Alhamdulillah');
+    expect(useTasbihStore.getState().queueVersion).toBe(beforeVersion + 1);
 
-    // Reorder flags ringSyncPending = true and switches to custom mode
+    // Reorder returns a new sorted counters reference, switches to custom, and updates nextCounter() immediately
+    const beforeReorderCounters = useTasbihStore.getState().counters;
     useTasbihStore.getState().clearRingSyncPending();
     useTasbihStore
       .getState()
@@ -192,8 +198,18 @@ describe('useTasbihStore offline queue & reset invariants', () => {
       ]);
     expect(useTasbihStore.getState().ringSyncPending).toBe(true);
     expect(useTasbihStore.getState().preferences.listSortMode).toBe('custom');
+    expect(useTasbihStore.getState().counters).not.toBe(beforeReorderCounters);
+    expect(useTasbihStore.getState().counters[0].clientId).toBe(
+      'default_allahu_akbar'
+    );
     expect(useTasbihStore.getState().getActiveQueue()[0].clientId).toBe(
       'default_allahu_akbar'
+    );
+
+    // Next counter immediately follows the newly reordered activeQueue without restarting
+    useTasbihStore.getState().selectCounter('default_allahu_akbar');
+    expect(useTasbihStore.getState().nextCounter()?.clientId).toBe(
+      'default_subhanallah'
     );
 
     // Enforces at least 1 active counter

@@ -24,7 +24,18 @@ import {
   resolveCurrentCounter,
   selectActiveQueue,
   selectAutoChainQueue,
+  selectDisabledCounters,
 } from './queueSelector';
+
+function sortCountersSnapshot(
+  counters: readonly DhikrCounter[],
+  sortMode: ListSortMode,
+  dailyLogs: readonly DailyLog[]
+): DhikrCounter[] {
+  const orderedActive = selectActiveQueue(counters, sortMode, dailyLogs);
+  const orderedDisabled = selectDisabledCounters(counters, sortMode, dailyLogs);
+  return [...orderedActive, ...orderedDisabled];
+}
 
 const UNDO_WINDOW_MS = 3500;
 
@@ -75,6 +86,7 @@ export interface TasbihState {
 
   // Active session & UI state
   currentCounterId: string | null;
+  queueVersion: number;
   autoChainActive: boolean;
   groupModeEnabled: boolean;
   groupSize: number;
@@ -235,6 +247,7 @@ export const useTasbihStore = create<TasbihState>()(
       devices: [],
 
       currentCounterId: initialCounters[0]?.clientId ?? null,
+      queueVersion: 0,
       autoChainActive: false,
       groupModeEnabled: false,
       groupSize: 2,
@@ -570,8 +583,13 @@ export const useTasbihStore = create<TasbihState>()(
       setListSortMode: (mode) => {
         const state = get();
         const nowIso = new Date().toISOString();
-        const nextActiveQueue = selectActiveQueue(
+        const sortedCounters = sortCountersSnapshot(
           state.counters,
+          mode,
+          state.dailyLogs
+        );
+        const nextActiveQueue = selectActiveQueue(
+          sortedCounters,
           mode,
           state.dailyLogs
         );
@@ -581,6 +599,8 @@ export const useTasbihStore = create<TasbihState>()(
         );
 
         set({
+          counters: sortedCounters,
+          queueVersion: state.queueVersion + 1,
           preferences: {
             ...state.preferences,
             listSortMode: mode,
@@ -622,8 +642,15 @@ export const useTasbihStore = create<TasbihState>()(
           };
         });
 
+        const sortedCounters = sortCountersSnapshot(
+          updatedCounters,
+          'custom',
+          state.dailyLogs
+        );
+
         set({
-          counters: updatedCounters,
+          counters: sortedCounters,
+          queueVersion: state.queueVersion + 1,
           preferences: {
             ...state.preferences,
             listSortMode: 'custom',
@@ -658,8 +685,13 @@ export const useTasbihStore = create<TasbihState>()(
             : item
         );
 
-        const nextActiveQueue = selectActiveQueue(
+        const sortedCounters = sortCountersSnapshot(
           updatedCounters,
+          state.preferences.listSortMode,
+          state.dailyLogs
+        );
+        const nextActiveQueue = selectActiveQueue(
+          sortedCounters,
           state.preferences.listSortMode,
           state.dailyLogs
         );
@@ -669,7 +701,8 @@ export const useTasbihStore = create<TasbihState>()(
         );
 
         set({
-          counters: updatedCounters,
+          counters: sortedCounters,
+          queueVersion: state.queueVersion + 1,
           currentCounterId: resolved?.clientId ?? null,
           ringSyncPending: true,
           pendingSync: {
@@ -704,8 +737,15 @@ export const useTasbihStore = create<TasbihState>()(
           updatedAt: nowIso,
         };
 
+        const sortedCounters = sortCountersSnapshot(
+          [...state.counters, newCounter],
+          state.preferences.listSortMode,
+          state.dailyLogs
+        );
+
         set({
-          counters: [...state.counters, newCounter],
+          counters: sortedCounters,
+          queueVersion: state.queueVersion + 1,
           ringSyncPending: true,
           pendingSync: {
             ...state.pendingSync,
@@ -757,8 +797,13 @@ export const useTasbihStore = create<TasbihState>()(
             : item
         );
 
-        const nextActiveQueue = selectActiveQueue(
+        const sortedCounters = sortCountersSnapshot(
           updatedCounters,
+          state.preferences.listSortMode,
+          state.dailyLogs
+        );
+        const nextActiveQueue = selectActiveQueue(
+          sortedCounters,
           state.preferences.listSortMode,
           state.dailyLogs
         );
@@ -768,7 +813,8 @@ export const useTasbihStore = create<TasbihState>()(
         );
 
         set({
-          counters: updatedCounters,
+          counters: sortedCounters,
+          queueVersion: state.queueVersion + 1,
           currentCounterId: resolved?.clientId ?? null,
           ringSyncPending: true,
           pendingSync: {
@@ -792,11 +838,13 @@ export const useTasbihStore = create<TasbihState>()(
           return false;
         }
 
-        const updatedCounters = state.counters.filter(
-          (c) => c.clientId !== clientId
+        const sortedCounters = sortCountersSnapshot(
+          state.counters.filter((c) => c.clientId !== clientId),
+          state.preferences.listSortMode,
+          state.dailyLogs
         );
         const nextActiveQueue = selectActiveQueue(
-          updatedCounters,
+          sortedCounters,
           state.preferences.listSortMode,
           state.dailyLogs
         );
@@ -806,7 +854,8 @@ export const useTasbihStore = create<TasbihState>()(
         );
 
         set({
-          counters: updatedCounters,
+          counters: sortedCounters,
+          queueVersion: state.queueVersion + 1,
           currentCounterId: resolved?.clientId ?? null,
           ringSyncPending: true,
         });
@@ -830,7 +879,19 @@ export const useTasbihStore = create<TasbihState>()(
           patch.listSortMode !== undefined &&
           patch.listSortMode !== state.preferences.listSortMode;
 
+        const nextCounters = sortModeChanged
+          ? sortCountersSnapshot(
+              state.counters,
+              nextPreferences.listSortMode,
+              state.dailyLogs
+            )
+          : state.counters;
+
         set({
+          counters: nextCounters,
+          queueVersion: sortModeChanged
+            ? state.queueVersion + 1
+            : state.queueVersion,
           preferences: nextPreferences,
           ringSyncPending: state.ringSyncPending || sortModeChanged,
           pendingSync: {
@@ -992,7 +1053,6 @@ export const useTasbihStore = create<TasbihState>()(
           }
         }
 
-        const mergedCounters = Array.from(counterMap.values());
         const mergedLogs = Array.from(logMap.values());
         const mergedPreferences =
           data.preferences &&
@@ -1000,6 +1060,12 @@ export const useTasbihStore = create<TasbihState>()(
             new Date(state.preferences.updatedAt)
             ? data.preferences
             : state.preferences;
+
+        const mergedCounters = sortCountersSnapshot(
+          Array.from(counterMap.values()),
+          mergedPreferences.listSortMode,
+          mergedLogs
+        );
 
         const activeQueue = selectActiveQueue(
           mergedCounters,
@@ -1013,6 +1079,7 @@ export const useTasbihStore = create<TasbihState>()(
 
         set({
           counters: mergedCounters,
+          queueVersion: state.queueVersion + 1,
           dailyLogs: mergedLogs,
           preferences: mergedPreferences,
           subscription: data.subscription ?? state.subscription,
